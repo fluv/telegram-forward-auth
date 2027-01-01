@@ -14,6 +14,11 @@ spec:
     preserveLocationHeader: true
 ```
 
+Add the [clean headers middleware](test/traefik.yml) after ForwardAuth on the
+protected route. It strips Cookie and Authorization before proxying to the
+upstream and sets Cache-Control to private, no-store. The test account route
+in that file is only for the local test harness.
+
 Traefik forwards the original request on 204. Otherwise the visitor receives
 the sign-in redirect, a denial or an error. After sign-in the visitor returns
 to /. Avoid shared caching. Keep credentials and callback queries out of logs.

@@ -185,6 +185,7 @@ export async function createGate({ origin, channel, botToken, secret, database }
   })
   app.use((err, req, res, next) => {
     // Raw exceptions can contain bot credentials.
+    if (err?.code?.startsWith("ERR_SQLITE")) console.error("SQLite session operation failed")
     if (res.headersSent) return res.destroy()
     res.sendStatus(503)
   })

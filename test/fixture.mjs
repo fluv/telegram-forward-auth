@@ -1,24 +1,27 @@
-import {createServer} from 'node:http'
-import {spawn} from 'node:child_process'
-import {mkdtempSync, realpathSync, rmSync, rmdirSync} from 'node:fs'
-import {once} from 'node:events'
-import {fileURLToPath} from 'node:url'
-import {setTimeout as sleep} from 'node:timers/promises'
-import {createGate} from '../gate.mjs'
-import {fakeTelegram, origin} from './telegram.mjs'
+import { createServer } from 'node:http'
+import { spawn } from 'node:child_process'
+import { mkdtempSync, realpathSync, rmSync, rmdirSync } from 'node:fs'
+import { once } from 'node:events'
+import { fileURLToPath } from 'node:url'
+import { setTimeout as sleep } from 'node:timers/promises'
+import { createGate } from '../gate.mjs'
+import { fakeTelegram, origin } from './telegram.mjs'
 
 export async function fixture() {
-  const {settings, transport, browser, model} = await fakeTelegram()
+  const { settings, transport, browser, model } = await fakeTelegram()
   let offset = 0
   const dir = mkdtempSync(realpathSync('/tmp') + '/channel-test-')
   settings.database = dir + '/sessions.sqlite'
   function cleanup() {
     if (realpathSync(dir) !== dir) throw Error('Unexpected test directory')
-    rmSync(settings.database, {force: true})
+    rmSync(settings.database, { force: true })
     rmdirSync(dir)
   }
   const open = () => createGate(settings, transport, () => Date.now() + offset)
-  let gate = await open().catch(err => { cleanup(); throw err })
+  let gate = await open().catch((err) => {
+    cleanup()
+    throw err
+  })
   async function restart() {
     gate.locals.close()
     gate = await open()
@@ -28,7 +31,7 @@ export async function fixture() {
     return gate(req, res)
   })
   const site = createServer((req, res) => res.end('upstream'))
-  site.on('request', req => {
+  site.on('request', (req) => {
     model.hits++
     if (req.headers.cookie || req.headers.authorization) model.sawCredential = true
   })
@@ -47,23 +50,45 @@ export async function fixture() {
     cleanup()
   }
   try {
-    for (const [server,port] of [[auth,8788], [site,8789]]) {
+    for (const [server, port] of [
+      [auth, 8788],
+      [site, 8789],
+    ]) {
       server.listen(port, '127.0.0.1')
-      await once(server,'listening')
+      await once(server, 'listening')
     }
-    proxy = spawn(process.env.TRAEFIK_BIN || 'traefik', [
-      '--entrypoints.web.address=127.0.0.1:8787',
-      '--providers.file.filename=' + fileURLToPath(new URL('./traefik.yml', import.meta.url)),
-      '--global.checknewversion=false', '--global.sendanonymoususage=false', '--log.level=ERROR'
-    ], {stdio:'inherit', env:{PATH:process.env.PATH}})
-    await once(proxy,'spawn')
-    proxy.once('exit', () => { if (auth.listening) close() })
-    for (let i=0; i<80; i++) {
+    proxy = spawn(
+      process.env.TRAEFIK_BIN || 'traefik',
+      [
+        '--entrypoints.web.address=127.0.0.1:8787',
+        '--providers.file.filename=' + fileURLToPath(new URL('./traefik.yml', import.meta.url)),
+        '--global.checknewversion=false',
+        '--global.sendanonymoususage=false',
+        '--log.level=ERROR',
+      ],
+      { stdio: 'inherit', env: { PATH: process.env.PATH } },
+    )
+    await once(proxy, 'spawn')
+    proxy.once('exit', () => {
+      if (auth.listening) close()
+    })
+    for (let i = 0; i < 80; i++) {
       if (proxy.exitCode !== null) throw Error('Traefik stopped. Check ports and configuration.')
-      const r = await fetch(origin + '/auth/callback', {redirect:'manual'}).catch(() => null)
-      if (r?.status === 400) return {close, restart, model, advance: ms => {offset += ms}}
+      const r = await fetch(origin + '/auth/callback', { redirect: 'manual' }).catch(() => null)
+      if (r?.status === 400)
+        return {
+          close,
+          restart,
+          model,
+          advance: (ms) => {
+            offset += ms
+          },
+        }
       await sleep(100)
     }
     throw Error('Traefik did not become ready')
-  } catch (e) { close(); throw e }
+  } catch (e) {
+    close()
+    throw e
+  }
 }

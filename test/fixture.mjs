@@ -1,21 +1,27 @@
 import {createServer} from 'node:http'
 import {spawn} from 'node:child_process'
-import {staticSite} from '../static.mjs'
+import {mkdtempSync} from 'node:fs'
 import {once} from 'node:events'
-import {fileURLToPath, pathToFileURL} from 'node:url'
+import {fileURLToPath} from 'node:url'
 import {setTimeout as sleep} from 'node:timers/promises'
 import {createGate} from '../gate.mjs'
 import {fakeTelegram, origin} from './telegram.mjs'
 
-export async function demo() {
+export async function fixture() {
   const {settings, transport, browser, model} = await fakeTelegram()
   let offset = 0
-  const gate = await createGate(settings, transport, () => Date.now() + offset)
+  settings.database = mkdtempSync('/tmp/channel-test-') + '/sessions.sqlite'
+  const open = () => createGate(settings, transport, () => Date.now() + offset)
+  let gate = await open()
+  async function restart() {
+    gate.locals.close()
+    gate = await open()
+  }
   const auth = createServer((req, res) => {
     if (new URL(req.url, origin).pathname === '/auth/choose') return browser(req, res)
     return gate(req, res)
   })
-  const site = await staticSite()
+  const site = createServer((req, res) => res.end('upstream'))
   site.on('request', req => {
     model.hits++
     if (req.headers.cookie || req.headers.authorization) model.sawCredential = true
@@ -23,6 +29,7 @@ export async function demo() {
   model.hits = 0
   let proxy
   function close() {
+    gate.locals.close()
     proxy?.kill('SIGTERM')
     for (const srv of [auth, site]) {
       srv.close()
@@ -40,20 +47,13 @@ export async function demo() {
       '--global.checknewversion=false', '--global.sendanonymoususage=false', '--log.level=ERROR'
     ], {stdio:'inherit', env:{PATH:process.env.PATH}})
     await once(proxy,'spawn')
-    proxy.once('exit', close)
+    proxy.once('exit', () => { if (auth.listening) close() })
     for (let i=0; i<80; i++) {
       if (proxy.exitCode !== null) throw Error('Traefik stopped. Check ports and configuration.')
       const r = await fetch(origin + '/auth/callback', {redirect:'manual'}).catch(() => null)
-      if (r?.status === 400) return {close, model, advance: ms => {offset += ms}}
+      if (r?.status === 400) return {close, restart, model, advance: ms => {offset += ms}}
       await sleep(100)
     }
     throw Error('Traefik did not become ready')
   } catch (e) { close(); throw e }
-}
-
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const {close} = await demo()
-  process.once('SIGINT', close)
-  process.once('SIGTERM', close)
-  console.log('Local test accounts only · ' + origin + '/')
 }

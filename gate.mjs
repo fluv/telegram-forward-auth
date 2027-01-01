@@ -1,3 +1,5 @@
+import express from 'express'
+import { openSessions } from './sessions.mjs'
 import { randomBytes } from 'node:crypto'
 import * as oidc from 'openid-client'
 
@@ -6,26 +8,20 @@ const issuer = 'https://oauth.telegram.org'
 const api = 'https://api.telegram.org'
 const flowTTL = 300, sessionTTL = 3600, checkTTL = 60
 
-// No credentials or signed tokens are persisted. One process owns all sessions.
-function records(now, { evictOldest = false } = {}) {
+// Only unfinished OIDC flows are ephemeral.
+function pendingLogins(now) {
   const entries = new Map()
   return {
-    add(value, seconds) {
-      for (const [key, entry] of entries) {
-        if (entry.expires <= now()) entries.delete(key)
-      }
-      if (entries.size >= 512) {
-        if (!evictOldest) return null
-        entries.delete(entries.keys().next().value)
-      }
+    add(flow) {
+      if (entries.size >= 512) entries.delete(entries.keys().next().value)
       const key = random()
-      entries.set(key, { value, expires: now() + seconds * 1000 })
+      entries.set(key, {flow, expires: now() + flowTTL * 1000})
       return key
     },
-    get(key, consume = false) {
+    take(key) {
       const entry = entries.get(key)
-      if (consume || entry?.expires <= now()) entries.delete(key)
-      return entry?.expires > now() ? entry.value : undefined
+      entries.delete(key)
+      return entry?.expires > now() ? entry.flow : undefined
     }
   }
 }
@@ -40,16 +36,8 @@ function redirect(res, location, cookies) {
   res.end()
 }
 
-function notice(res, signedOut = false) {
-  const title = signedOut ? 'Signed out' : 'Members only'
-  res.writeHead(signedOut ? 200 : 403, { 'Content-Type': 'text/html; charset=utf-8' })
-  res.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>${title}</title><p>${title}</p>
-<a href="/">${signedOut ? 'Sign in again' : 'Try another account'}</a></html>`)
-}
-
 // Tests supply an in-process transport. The deployed entry point only uses HTTPS.
-export async function createGate({ origin, channel, botToken, secret }, transport = fetch, now = Date.now) {
+export async function createGate({ origin, channel, botToken, secret, database }, transport = fetch, now = Date.now) {
   const site = new URL(origin)
   const local = site.protocol === 'http:' && site.hostname === '127.0.0.1'
   if (site.origin !== origin || (!local && site.protocol !== 'https:') ||
@@ -69,7 +57,7 @@ export async function createGate({ origin, channel, botToken, secret }, transpor
     { [oidc.customFetch]: transport, timeout: 5, execute: [oidc.enableNonRepudiationChecks] })
   // Only the loopback simulator has an HTTP account chooser.
   if (local && transport !== fetch) oidc.allowInsecureRequests(client)
-  const sessions = records(now), pending = records(now, { evictOldest: true })
+  const pending = pendingLogins(now)
   const name = local ? 'demo-' : '__Host-channel-'
   const cookie = (key, value, age) =>
     name + key + '=' + value + '; HttpOnly; SameSite=Lax; Path=/; Max-Age=' + age + (local ? '' : '; Secure')
@@ -131,12 +119,12 @@ export async function createGate({ origin, channel, botToken, secret }, transpor
       code_challenge: await oidc.calculatePKCECodeChallenge(verifier),
       code_challenge_method: 'S256'
     })
-    const key = pending.add({state, nonce, verifier}, flowTTL)
+    const key = pending.add({state, nonce, verifier})
     redirect(res, login, [cookie('flow', key, flowTTL)])
   }
 
   async function finish(req, res, url) {
-    const flow = pending.get(read(req, 'flow'), true)
+    const flow = pending.take(read(req, 'flow'))
     if (!flow) return end(res, 400, 'No pending sign-in. Return to the site and try again.')
     let claims
     try {
@@ -151,45 +139,54 @@ export async function createGate({ origin, channel, botToken, secret }, transpor
     // Telegram OIDC sub and the Bot API numeric user ID are distinct.
     const id = claims?.id
     if (!Number.isSafeInteger(id) || id <= 0) return end(res, 403, 'Missing verified Telegram user ID.')
-    if (!await isMember(id)) return notice(res)
-    const key = sessions.add({ id, checked: now() }, sessionTTL)
-    if (!key) return end(res, 503, 'Session capacity reached.')
+    if (!await isMember(id)) return end(res, 403, 'Members only')
+    const key = sessions.issue(id)
     redirect(res, origin + '/', [cookie('flow', '', 0), cookie('access', key, sessionTTL)])
   }
 
-  async function handle(req, res) {
-    res.setHeader('Cache-Control', 'private, no-store')
-    res.setHeader('Referrer-Policy', 'no-referrer')
-    res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
-    const url = new URL(req.url, origin)
-    if (url.origin !== origin) return end(res, 400, 'Invalid request.')
-    if (req.method === 'GET' && url.pathname === '/healthz') return end(res, 200, 'ok')
-    if (req.method === 'GET' && url.pathname === '/auth/callback') return finish(req, res, url)
+  const app = express()
+  app.disable('x-powered-by')
+  const sessions = openSessions(database, JSON.stringify([origin, channel, clientID]), now, sessionTTL)
+  app.locals.close = sessions.close
+  app.use((req, res, next) => {
+    res.set('Cache-Control', 'private, no-store')
+    res.set('Referrer-Policy', 'no-referrer')
+    res.set('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'")
+    next()
+  })
+
+  app.get('/healthz', (req, res) => res.sendStatus(200))
+  app.get('/auth/callback', (req, res) => {
+    const url = new URL(req.originalUrl, origin)
+    if (url.origin !== origin || url.pathname !== '/auth/callback') return res.sendStatus(400)
+    return finish(req, res, url)
+  })
+  app.post('/auth/logout', (req, res) => {
+    if (req.headers.origin !== origin) return res.sendStatus(403)
+    sessions.revoke(read(req, 'access'))
+    pending.take(read(req, 'flow'))
+    res.setHeader('Set-Cookie', [cookie('access', '', 0), cookie('flow', '', 0)])
+    res.sendStatus(204)
+  })
+  app.get('/check', async (req, res) => {
     const key = read(req, 'access')
-    if (req.method === 'POST' && url.pathname === '/auth/logout') {
-      if (req.headers.origin !== origin) return end(res, 403, 'Invalid origin.')
-      sessions.get(key, true)
-      pending.get(read(req, 'flow'), true)
-      res.setHeader('Set-Cookie', [cookie('access', '', 0), cookie('flow', '', 0)])
-      return notice(res, true)
-    }
-    if (url.pathname !== '/check' || req.method !== 'GET') return end(res, 404, 'Not found.')
     const session = sessions.get(key)
     if (!session) return start(res)
-    if (now() - session.checked >= checkTTL * 1000) {
+    if (session.checked === undefined || now() - session.checked >= checkTTL * 1000) {
       if (!await isMember(session.id)) {
-        sessions.get(key, true)
+        sessions.revoke(key)
         res.setHeader('Set-Cookie', cookie('access', '', 0))
-        return notice(res)
+        return res.sendStatus(403)
       }
-      session.checked = now()
+      if (!sessions.get(key)) return res.sendStatus(403)
+      sessions.confirm(key)
     }
-    res.writeHead(204).end()
-  }
-
-  return (req, res) => handle(req, res).catch(() => {
-    // Bot API errors can contain the token in the URL. Never log raw errors.
-    if (!res.headersSent) end(res, 503, 'Could not verify membership. Please try again.')
-    else res.destroy()
+    res.sendStatus(204)
   })
+  app.use((err, req, res, next) => {
+    // Raw exceptions can contain bot credentials.
+    if (res.headersSent) return res.destroy()
+    res.sendStatus(503)
+  })
+  return app
 }

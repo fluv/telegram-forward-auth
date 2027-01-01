@@ -1,7 +1,6 @@
 *
 !package.json
 !package-lock.json
-!index.html
 !gate.mjs
 !server.mjs
-!static.mjs
+!sessions.mjs

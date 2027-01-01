@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import {demo} from './demo.mjs'
+import {fixture} from './fixture.mjs'
 import {fakeTelegram, origin} from './telegram.mjs'
 import {createGate} from '../gate.mjs'
 
@@ -16,11 +16,8 @@ async function authorize(role = 'member') {
   assert.ok(flow)
   const login = target(first)
   assert.ok(login.origin === origin && login.pathname === '/auth/choose')
-  const prompt = await request(login)
-  const html = await prompt.text()
-  const link = html.match(new RegExp('href="([^"]+as=' + role + ')"'))?.[1]
-  assert.ok(link)
-  const consent = await request(new URL(link.replaceAll('&amp;', '&'),login))
+  login.searchParams.set('as', role)
+  const consent = await request(login)
   assert.equal(consent.status,303)
   return {url:target(consent), headers:{cookie:flow}}
 }
@@ -38,8 +35,8 @@ test('private channel and administrator are mandatory at startup', async () => {
   await assert.rejects(createGate(settings, transport), /admin required/)
 })
 
-test('static site behind real Traefik', async t => {
-  const {close, model, advance} = await demo()
+test('ForwardAuth behind real Traefik', async t => {
+  const {close, restart, model, advance} = await fixture()
   t.after(close)
   await t.test('anonymous, forged headers and direct file requests cannot reach the page', async () => {
     for (const path of ['/', '/index.html', '/check', '/healthz', '/auth/callback/other']) {
@@ -77,7 +74,7 @@ test('static site behind real Traefik', async t => {
     assert.equal(model.checks,checks)
     assert.equal(model.hits,0)
   })
-  await t.test('member receives static HTML without passing credentials to the site', async () => {
+  await t.test('member receives upstream response without passing credentials to the site', async () => {
     const {url, headers} = await authorize()
     const r = await request(url,headers)
     assert.equal(r.status,303)
@@ -89,7 +86,7 @@ test('static site behind real Traefik', async t => {
     const page = await request('/',{cookie:access, Authorization:'Bearer dummy'})
     assert.equal(page.status,200)
     assert.match(page.headers.get('cache-control'), /no-store/)
-    assert.ok((await page.text()).includes('Access granted'))
+    assert.ok((await page.text()).includes('upstream'))
     assert.equal(model.hits,1)
     assert.ok(!model.sawCredential)
     assert.equal(model.checks,checks)
@@ -113,7 +110,7 @@ test('static site behind real Traefik', async t => {
     const access = cookie(await signin(),'access')
     assert.ok(access)
     assert.equal((await request('/auth/logout',{cookie:access},'POST')).status,403)
-    assert.equal((await request('/auth/logout',{cookie:access,origin},'POST')).status,200)
+    assert.equal((await request('/auth/logout',{cookie:access,origin},'POST')).status,204)
     assert.equal((await request('/',{cookie:access})).status,303)
   })
   await t.test('making the channel public or removing bot admin rights blocks access', async () => {
@@ -126,6 +123,16 @@ test('static site behind real Traefik', async t => {
     model.admin = false
     assert.equal((await request('/',{cookie:access})).status,503)
     model.admin = true
+  })
+  await t.test('sessions survive restart and require a fresh membership check', async () => {
+    const access = cookie(await signin(),'access')
+    const before = model.checks
+    await restart()
+    assert.equal((await request('/',{cookie:access})).status,200)
+    assert.equal(model.checks, before + 1)
+    await request('/auth/logout',{cookie:access,origin},'POST')
+    await restart()
+    assert.equal((await request('/',{cookie:access})).status,303)
   })
   await t.test('expired session requires sign-in',async () => {
     const access = cookie(await signin(),'access')

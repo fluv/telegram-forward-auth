@@ -11,7 +11,7 @@ const bot = 2400000001
 const choose = origin + '/auth/choose'
 
 export async function fakeTelegram() {
-  const settings = { origin, channel: '-1001234567890', botToken: bot + ':' + random(), secret: random() + '_-' }
+  const settings = { database: ':memory:', origin, channel: '-1001234567890', botToken: bot + ':' + random(), secret: random() + '_-' }
   const signing = await generateKeyPair('RS256')
   const publicKey = { ...await exportJWK(signing.publicKey), kid: 'example', alg: 'RS256' }
   const codes = new Map()
@@ -28,15 +28,7 @@ export async function fakeTelegram() {
       return res.writeHead(400).end()
     }
     const role = query.get('as')
-    if (!role) {
-      res.setHeader('Content-Type', 'text/html; charset=utf-8')
-      res.end(`<!doctype html><html lang="en"><meta name="viewport" content="width=device-width,initial-scale=1">
-      <title>Test sign-in</title>
-      <p>Simulated Telegram login</p>
-      <a href="?${query}&amp;as=member">Channel member</a>
-      <a href="?${query}&amp;as=outsider">Non-member</a></html>`)
-      return
-    }
+    if (!role) return res.writeHead(400).end()
     const code = random()
     if (codes.size >= 100) codes.delete(codes.keys().next().value)
     codes.set(code, { id: role === 'member' ? member : member + 1, query })

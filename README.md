@@ -29,6 +29,9 @@ path use ForwardAuth against /check with Cookie and preserveLocationHeader.
 Strip cookies and Authorization before forwarding to the site. Disable shared
 caching and keep callback queries and credentials out of logs.
 
+Probe http://127.0.0.1:8080/healthz directly inside the container.
+This checks process health only. Keep the probe off the public route.
+
 Sign-in returns to /. Sessions expire after one hour or on restart.
 Membership checks are cached for 60 seconds. The gate requires a numeric
 Telegram profile id and the requested nonce. Live Telegram verification

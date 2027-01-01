@@ -7,14 +7,17 @@ const api = 'https://api.telegram.org'
 const flowTTL = 300, sessionTTL = 3600, checkTTL = 60
 
 // No credentials or signed tokens are persisted. One process owns all sessions.
-function records(now) {
+function records(now, { evictOldest = false } = {}) {
   const entries = new Map()
   return {
     add(value, seconds) {
       for (const [key, entry] of entries) {
         if (entry.expires <= now()) entries.delete(key)
       }
-      if (entries.size >= 512) return null
+      if (entries.size >= 512) {
+        if (!evictOldest) return null
+        entries.delete(entries.keys().next().value)
+      }
       const key = random()
       entries.set(key, { value, expires: now() + seconds * 1000 })
       return key
@@ -65,7 +68,7 @@ export async function createGate({ origin, channel, botToken, secret }, transpor
     { [oidc.customFetch]: transport, timeout: 5, execute: [oidc.enableNonRepudiationChecks] })
   // Only the loopback simulator has an HTTP account chooser.
   if (local && transport !== fetch) oidc.allowInsecureRequests(client)
-  const sessions = records(now), pending = records(now)
+  const sessions = records(now), pending = records(now, { evictOldest: true })
   const name = local ? 'demo-' : '__Host-channel-'
   const cookie = (key, value, age) =>
     name + key + '=' + value + '; HttpOnly; SameSite=Lax; Path=/; Max-Age=' + age + (local ? '' : '; Secure')
@@ -75,6 +78,14 @@ export async function createGate({ origin, channel, botToken, secret }, transpor
     return matches.length === 1 ? matches[0].slice(prefix.length) : undefined
   }
   async function telegram(method, user) {
+    try {
+      return await requestTelegram(method, user)
+    } catch {
+      console.error(method === 'getChat' ? 'Telegram getChat failed' : 'Telegram getChatMember failed')
+      throw Error('Telegram unavailable')
+    }
+  }
+  async function requestTelegram(method, user) {
     const response = await transport(api + '/bot' + botToken + '/' + method, {
       method: 'POST', redirect: 'error', signal: AbortSignal.timeout(4500),
       headers: { 'Content-Type': 'application/json' },
@@ -87,14 +98,23 @@ export async function createGate({ origin, channel, botToken, secret }, transpor
   }
   async function status(id) {
     const member = await telegram('getChatMember', id)
-    if (member.user?.id !== id) throw Error('Unexpected account')
+    if (member.user?.id !== id) {
+      console.error('Telegram getChatMember returned an unexpected account')
+      throw Error('Unexpected account')
+    }
     return member.status
   }
   async function verifyChannel() {
     const chat = await telegram('getChat')
     if (chat.type !== 'channel' || chat.username || chat.active_usernames?.length ||
-        String(chat.id) !== channel) throw Error('Private channel required')
-    if (await status(Number(clientID)) !== 'administrator') throw Error('Bot admin required')
+        String(chat.id) !== channel) {
+      console.error('Telegram getChat did not confirm a private channel')
+      throw Error('Private channel required')
+    }
+    if (await status(Number(clientID)) !== 'administrator') {
+      console.error('Telegram getChatMember did not confirm bot admin rights')
+      throw Error('Bot admin required')
+    }
   }
   await verifyChannel()
   async function isMember(id) {
@@ -111,7 +131,6 @@ export async function createGate({ origin, channel, botToken, secret }, transpor
       code_challenge_method: 'S256'
     })
     const key = pending.add({state, nonce, verifier}, flowTTL)
-    if (!key) return end(res, 429, 'Too many sign-ins. Try later.')
     redirect(res, login, [cookie('flow', key, flowTTL)])
   }
 
@@ -125,6 +144,7 @@ export async function createGate({ origin, channel, botToken, secret }, transpor
       }, { client_id: clientID })
       claims = tokens.claims()
     } catch {
+      console.error('OIDC token exchange or validation failed')
       return end(res, 400, 'Sign-in failed. Return to the site and try again.')
     }
     // Telegram OIDC sub and the Bot API numeric user ID are distinct.

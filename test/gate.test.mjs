@@ -133,4 +133,17 @@ test('static site behind real Traefik', async t => {
     advance(3601000)
     assert.equal((await request('/',{cookie:access})).status,303)
   })
+  await t.test('pending sign-ins cannot exhaust session capacity', async () => {
+    const access = cookie(await signin(), 'access')
+    assert.ok(access)
+    const first = await authorize()
+    for (let i = 0; i < 512; i++) {
+      const r = await request('/')
+      assert.equal(r.status, 303)
+      await r.body?.cancel()
+    }
+    assert.equal((await request(first.url, first.headers)).status, 400)
+    assert.equal((await request('/', {cookie: access})).status, 200)
+    assert.ok(cookie(await signin(), 'access'))
+  })
 })

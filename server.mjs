@@ -1,3 +1,4 @@
+import {once} from 'node:events'
 import {createServer} from 'node:http'
 import {createGate} from './gate.mjs'
 
@@ -6,8 +7,10 @@ const { PUBLIC_ORIGIN: origin, TELEGRAM_CHANNEL_ID: channel,
 try {
   if (!origin?.startsWith('https://')) throw Error('HTTPS required')
   const gate = await createGate({origin, channel, botToken, secret})
-  createServer(gate).listen(8080, '0.0.0.0')
+  const server = createServer(gate)
+  server.listen(8080, '0.0.0.0')
+  await once(server, 'listening')
 } catch {
-  console.error('Startup failed. Verify HTTPS origin, Telegram settings, private channel, bot admin status and connectivity.')
+  console.error('Startup failed. Check port 8080, HTTPS origin, Telegram settings, private channel, bot admin status and connectivity.')
   process.exitCode = 1
 }

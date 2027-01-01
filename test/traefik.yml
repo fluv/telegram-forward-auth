@@ -24,7 +24,6 @@ http:
           Cache-Control: "private, no-store"
           Referrer-Policy: same-origin
           X-Content-Type-Options: nosniff
-          Content-Security-Policy: "default-src 'none'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'"
   services:
     gate:
       loadBalancer:

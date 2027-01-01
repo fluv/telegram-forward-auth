@@ -10,7 +10,7 @@ import {fakeTelegram, origin} from './telegram.mjs'
 export async function fixture() {
   const {settings, transport, browser, model} = await fakeTelegram()
   let offset = 0
-  const dir = mkdtempSync('/tmp/channel-test-')
+  const dir = mkdtempSync(realpathSync('/tmp') + '/channel-test-')
   settings.database = dir + '/sessions.sqlite'
   function cleanup() {
     if (realpathSync(dir) !== dir) throw Error('Unexpected test directory')
@@ -38,13 +38,13 @@ export async function fixture() {
   function close() {
     if (closed) return
     closed = true
-    gate.locals.close()
-    cleanup()
     proxy?.kill('SIGTERM')
     for (const srv of [auth, site]) {
       srv.close()
       srv.closeAllConnections()
     }
+    gate.locals.close()
+    cleanup()
   }
   try {
     for (const [server,port] of [[auth,8788], [site,8789]]) {

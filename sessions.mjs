@@ -40,6 +40,6 @@ export function openSessions(path, scope, now, ttl) {
       checked.delete(digest(key))
       remove.run(digest(key))
     },
-    close() { clearInterval(timer); db.close() }
+    close() { clearInterval(timer); if (db.isOpen) db.close() }
   }
 }

@@ -1,6 +1,6 @@
 import {createServer} from 'node:http'
 import {spawn} from 'node:child_process'
-import {mkdtempSync} from 'node:fs'
+import {mkdtempSync, realpathSync, rmSync, rmdirSync} from 'node:fs'
 import {once} from 'node:events'
 import {fileURLToPath} from 'node:url'
 import {setTimeout as sleep} from 'node:timers/promises'
@@ -10,9 +10,15 @@ import {fakeTelegram, origin} from './telegram.mjs'
 export async function fixture() {
   const {settings, transport, browser, model} = await fakeTelegram()
   let offset = 0
-  settings.database = mkdtempSync('/tmp/channel-test-') + '/sessions.sqlite'
+  const dir = mkdtempSync('/tmp/channel-test-')
+  settings.database = dir + '/sessions.sqlite'
+  function cleanup() {
+    if (realpathSync(dir) !== dir) throw Error('Unexpected test directory')
+    rmSync(settings.database, {force: true})
+    rmdirSync(dir)
+  }
   const open = () => createGate(settings, transport, () => Date.now() + offset)
-  let gate = await open()
+  let gate = await open().catch(err => { cleanup(); throw err })
   async function restart() {
     gate.locals.close()
     gate = await open()
@@ -28,8 +34,12 @@ export async function fixture() {
   })
   model.hits = 0
   let proxy
+  let closed = false
   function close() {
+    if (closed) return
+    closed = true
     gate.locals.close()
+    cleanup()
     proxy?.kill('SIGTERM')
     for (const srv of [auth, site]) {
       srv.close()

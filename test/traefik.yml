@@ -1,0 +1,35 @@
+http:
+  routers:
+    callbacks:
+      rule: "Host(`127.0.0.1`) && (Path(`/auth/callback`) || Path(`/auth/logout`) || Path(`/auth/choose`))"
+      service: gate
+      priority: 20
+    site:
+      rule: "Host(`127.0.0.1`)"
+      priority: 10
+      middlewares: [channel, clean]
+      service: page
+  middlewares:
+    channel:
+      forwardAuth:
+        address: http://127.0.0.1:8788/check
+        preserveLocationHeader: true
+        authRequestHeaders: [Cookie]
+    clean:
+      headers:
+        customRequestHeaders:
+          Cookie: ""
+          Authorization: ""
+        customResponseHeaders:
+          Cache-Control: "private, no-store"
+          Referrer-Policy: same-origin
+          X-Content-Type-Options: nosniff
+  services:
+    gate:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:8788
+    page:
+      loadBalancer:
+        servers:
+          - url: http://127.0.0.1:8789

@@ -1,0 +1,20 @@
+{
+  "name": "channel-forward-auth",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "start": "node server.mjs",
+    "test": "node --test test/gate.test.mjs"
+  },
+  "dependencies": {
+    "express": "5.3.0",
+    "openid-client": "6.9.1"
+  },
+  "devDependencies": {
+    "jose": "6.3.1",
+    "undici": "7.30.5"
+  }
+}

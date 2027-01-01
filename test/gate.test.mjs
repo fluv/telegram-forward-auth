@@ -1,0 +1,136 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import {demo} from './demo.mjs'
+import {fakeTelegram, origin} from './telegram.mjs'
+import {createGate} from '../gate.mjs'
+
+const request = (url, headers = {}, method = 'GET') => fetch(new URL(url, origin), {
+  redirect: 'manual', headers, method
+})
+const cookie = (r, key) => r.headers.getSetCookie().find(x => x.startsWith('demo-' + key + '='))?.split(';')[0]
+const target = r => new URL(r.headers.get('location'))
+async function authorize(role = 'member') {
+  const first = await request('/', {'X-Forwarded-User':'member', 'X-Telegram-Id':'4100000001'})
+  assert.equal(first.status, 303)
+  const flow = cookie(first, 'flow')
+  assert.ok(flow)
+  const login = target(first)
+  assert.ok(login.origin === origin && login.pathname === '/auth/choose')
+  const prompt = await request(login)
+  const html = await prompt.text()
+  const link = html.match(new RegExp('href="([^"]+as=' + role + ')"'))?.[1]
+  assert.ok(link)
+  const consent = await request(new URL(link.replaceAll('&amp;', '&'),login))
+  assert.equal(consent.status,303)
+  return {url:target(consent), headers:{cookie:flow}}
+}
+async function signin(role) {
+  const {url,headers} = await authorize(role)
+  return request(url,headers)
+}
+
+test('private channel and administrator are mandatory at startup', async () => {
+  const {settings, model, transport} = await fakeTelegram()
+  model.public = true
+  await assert.rejects(createGate(settings, transport), /Private channel/)
+  model.public = false
+  model.admin = false
+  await assert.rejects(createGate(settings, transport), /admin required/)
+})
+
+test('static site behind real Traefik', async t => {
+  const {close, model, advance} = await demo()
+  t.after(close)
+  await t.test('anonymous, forged headers and direct file requests cannot reach the page', async () => {
+    for (const path of ['/', '/index.html', '/check', '/healthz', '/auth/callback/other']) {
+      const r = await request(path, {Cookie:'demo-access=made-up','X-Forwarded-User':'member'})
+      assert.equal(r.status,303)
+      assert.equal(target(r).origin, origin)
+    }
+    assert.equal(model.hits,0)
+  })
+  await t.test('a signed-in non-member receives 403 without a session', async () => {
+    const r = await signin('outsider')
+    assert.equal(r.status,403)
+    assert.ok(!cookie(r,'access'))
+    assert.ok((await r.text()).includes('Members only'))
+    assert.equal(model.hits,0)
+  })
+  await t.test('callback is browser-bound, state-checked and single-use', async () => {
+    const {url,headers} = await authorize()
+    assert.equal((await request(url)).status,400)
+    const wrong = new URL(url)
+    wrong.searchParams.set('state','incorrect')
+    assert.equal((await request(wrong,headers)).status,400)
+    assert.equal((await request(url,headers)).status,400)
+    assert.equal(model.hits,0)
+  })
+  await t.test('invalid signature, issuer, audience, nonce, expiry or absent user ID fail closed', async () => {
+    const checks = model.checks
+    for (const fault of ['signature','iss','aud','nonce','expired','id']) {
+      model.fault = fault
+      const r = await signin()
+      assert.equal(r.status,fault === 'id' ? 403 : 400, fault)
+      assert.ok(!cookie(r,'access'))
+    }
+    model.fault = null
+    assert.equal(model.checks,checks)
+    assert.equal(model.hits,0)
+  })
+  await t.test('member receives static HTML without passing credentials to the site', async () => {
+    const {url, headers} = await authorize()
+    const r = await request(url,headers)
+    assert.equal(r.status,303)
+    assert.equal((await request(url,headers)).status,400)
+    assert.equal(target(r).href, origin+'/')
+    const access = cookie(r,'access')
+    assert.ok(access)
+    const checks = model.checks
+    const page = await request('/',{cookie:access, Authorization:'Bearer dummy'})
+    assert.equal(page.status,200)
+    assert.match(page.headers.get('cache-control'), /no-store/)
+    assert.ok((await page.text()).includes('Access granted'))
+    assert.equal(model.hits,1)
+    assert.ok(!model.sawCredential)
+    assert.equal(model.checks,checks)
+    model.member = false
+    advance(61000)
+    assert.equal((await request('/',{cookie:access})).status,403)
+    assert.equal((await request('/',{cookie:access})).status,303)
+    model.member = true
+    assert.equal(model.hits,1)
+  })
+  await t.test('Bot API failure does not extend a previous membership decision', async () => {
+    const access = cookie(await signin(),'access')
+    assert.ok(access)
+    advance(61000)
+    model.available = false
+    assert.equal((await request('/',{cookie:access})).status,503)
+    assert.equal(model.hits,1)
+    model.available = true
+  })
+  await t.test('sign out invalidates copied cookies and enforces origin', async () => {
+    const access = cookie(await signin(),'access')
+    assert.ok(access)
+    assert.equal((await request('/auth/logout',{cookie:access},'POST')).status,403)
+    assert.equal((await request('/auth/logout',{cookie:access,origin},'POST')).status,200)
+    assert.equal((await request('/',{cookie:access})).status,303)
+  })
+  await t.test('making the channel public or removing bot admin rights blocks access', async () => {
+    const access = cookie(await signin(),'access')
+    assert.ok(access)
+    advance(61000)
+    model.public = true
+    assert.equal((await request('/',{cookie:access})).status,503)
+    model.public = false
+    model.admin = false
+    assert.equal((await request('/',{cookie:access})).status,503)
+    model.admin = true
+  })
+  await t.test('expired session requires sign-in',async () => {
+    const access = cookie(await signin(),'access')
+    assert.ok(access)
+    advance(3601000)
+    assert.equal((await request('/',{cookie:access})).status,303)
+  })
+})

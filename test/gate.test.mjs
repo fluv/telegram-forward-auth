@@ -1,20 +1,27 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { fixture } from './fixture.mjs'
+import { fixture, request } from './fixture.mjs'
 import { fakeTelegram, origin } from './telegram.mjs'
 import { createGate } from '../gate.mjs'
 
-const request = (url, headers = {}, method = 'GET') =>
-  fetch(new URL(url, origin), {
-    redirect: 'manual',
-    headers,
-    method,
-  })
-const cookie = (r, key) =>
-  r.headers
-    .getSetCookie()
-    .find((x) => x.startsWith('demo-' + key + '='))
-    ?.split(';')[0]
+function cookie(response, key) {
+  const prefix = '__Host-channel-' + key + '='
+  const header = response.headers.getSetCookie().find(value => value.startsWith(prefix))
+  if (!header) return
+  const [pair, ...attributes] = header.split('; ')
+  for (const required of ['Secure', 'HttpOnly', 'SameSite=Lax', 'Path=/']) {
+    assert.ok(attributes.includes(required), 'Missing cookie attribute: ' + required)
+  }
+  assert.ok(!attributes.some(value => /^domain=/i.test(value)))
+  return pair
+}
+
+test('rejects HTTP origins even on loopback', async () => {
+  const { settings, transport } = await fakeTelegram()
+  settings.origin = 'http://127.0.0.1:8787'
+  await assert.rejects(createGate(settings, transport), /Invalid settings/)
+})
+
 const target = (r) => new URL(r.headers.get('location'))
 async function authorize(role = 'member') {
   const first = await request('/', { 'X-Forwarded-User': 'member', 'X-Telegram-Id': '4100000001' })
@@ -50,7 +57,7 @@ test('ForwardAuth behind real Traefik', async (t) => {
     async () => {
       for (const path of ['/', '/index.html', '/check', '/healthz', '/auth/callback/other']) {
         const r = await request(path, {
-          Cookie: 'demo-access=made-up',
+          Cookie: '__Host-channel-access=made-up',
           'X-Forwarded-User': 'member',
         })
         assert.equal(r.status, 303)

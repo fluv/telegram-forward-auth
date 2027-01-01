@@ -4,7 +4,7 @@ import { calculatePKCECodeChallenge } from 'openid-client'
 import { random } from '../gate.mjs'
 
 const issuer = 'https://oauth.telegram.org'
-export const origin = 'http://127.0.0.1:8787'
+export const origin = 'https://127.0.0.1:8787'
 const callback = origin + '/auth/callback'
 const member = 4100000001
 const bot = 2400000001

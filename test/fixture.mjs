@@ -1,3 +1,4 @@
+import { Pool } from 'undici'
 import { createServer } from 'node:http'
 import { spawn } from 'node:child_process'
 import { mkdtempSync, realpathSync, rmSync, rmdirSync } from 'node:fs'
@@ -6,6 +7,15 @@ import { fileURLToPath } from 'node:url'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { createGate } from '../gate.mjs'
 import { fakeTelegram, origin } from './telegram.mjs'
+
+// Only this loopback pool accepts Traefik's self-signed test certificate.
+const pool = new Pool(origin, { connect: { rejectUnauthorized: false } })
+
+export function request(path, headers = {}, method = 'GET') {
+  const url = new URL(path, origin)
+  if (url.origin !== origin) throw Error('Unexpected test origin')
+  return fetch(url, { dispatcher: pool, redirect: 'manual', headers, method })
+}
 
 export async function fixture() {
   const { settings, transport, browser, model } = await fakeTelegram()
@@ -41,6 +51,7 @@ export async function fixture() {
   function close() {
     if (closed) return
     closed = true
+    void pool.destroy()
     proxy?.kill('SIGTERM')
     for (const srv of [auth, site]) {
       srv.close()
@@ -61,6 +72,7 @@ export async function fixture() {
       process.env.TRAEFIK_BIN || 'traefik',
       [
         '--entrypoints.web.address=127.0.0.1:8787',
+        '--entrypoints.web.http.tls=true',
         '--providers.file.filename=' + fileURLToPath(new URL('./traefik.yml', import.meta.url)),
         '--global.checknewversion=false',
         '--global.sendanonymoususage=false',
@@ -74,7 +86,7 @@ export async function fixture() {
     })
     for (let i = 0; i < 80; i++) {
       if (proxy.exitCode !== null) throw Error('Traefik stopped. Check ports and configuration.')
-      const r = await fetch(origin + '/auth/callback', { redirect: 'manual' }).catch(() => null)
+      const r = await request('/auth/callback').catch(() => null)
       if (r?.status === 400)
         return {
           close,

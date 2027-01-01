@@ -41,17 +41,15 @@ function redirect(res, location, cookies) {
   res.end()
 }
 
-// Tests supply an in-process transport. The deployed entry point only uses HTTPS.
 export async function createGate(
   { origin, channel, botToken, secret, database },
   transport = fetch,
   now = Date.now,
 ) {
   const site = new URL(origin)
-  const local = site.protocol === 'http:' && site.hostname === '127.0.0.1'
   if (
     site.origin !== origin ||
-    (!local && site.protocol !== 'https:') ||
+    site.protocol !== 'https:' ||
     !/^-100[0-9]+$/.test(channel) ||
     !/^\d+:[\w-]+$/.test(botToken) ||
     !secret
@@ -73,14 +71,11 @@ export async function createGate(
     telegramBasic,
     { [oidc.customFetch]: transport, timeout: 5, execute: [oidc.enableNonRepudiationChecks] },
   )
-  // Only the loopback simulator has an HTTP account chooser.
-  if (local && transport !== fetch) oidc.allowInsecureRequests(client)
   const pending = pendingLogins(now)
-  const cookiePrefix = local ? 'demo-' : '__Host-channel-'
+  const cookiePrefix = '__Host-channel-'
 
   function cookie(key, value, seconds) {
-    const secure = local ? '' : '; Secure'
-    return `${cookiePrefix}${key}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${seconds}${secure}`
+    return `${cookiePrefix}${key}=${value}; HttpOnly; SameSite=Lax; Path=/; Max-Age=${seconds}; Secure`
   }
 
   function readCookie(req, key) {

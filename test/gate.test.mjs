@@ -147,3 +147,17 @@ test('static site behind real Traefik', async t => {
     assert.ok(cookie(await signin(), 'access'))
   })
 })
+
+test('discovery tolerates transport latency beyond five milliseconds', async () => {
+  const {settings, transport} = await fakeTelegram()
+  let delayed = false
+  await createGate(settings, async (url, options) => {
+    if (String(url).endsWith('/.well-known/openid-configuration')) {
+      await new Promise(resolve => setTimeout(resolve, 50))
+      options.signal.throwIfAborted()
+      delayed = true
+    }
+    return transport(url, options)
+  })
+  assert.ok(delayed)
+})

@@ -63,6 +63,7 @@ export async function createGate({ origin, channel, botToken, secret }, transpor
   function telegramBasic(_issuer, _client, _body, headers) {
     headers.set('authorization', 'Basic ' + Buffer.from(clientID + ':' + secret).toString('base64'))
   }
+  // openid-client v6 accepts seconds here. AbortSignal.timeout below takes milliseconds.
   const client = await oidc.discovery(new URL(issuer), clientID,
     { id_token_signed_response_alg: 'RS256' }, telegramBasic,
     { [oidc.customFetch]: transport, timeout: 5, execute: [oidc.enableNonRepudiationChecks] })
